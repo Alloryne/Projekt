@@ -1,2 +1,2 @@
 from .model import Model
-from .trainer import DSICEmpiricalLagrangianTrainer, BICEmpiricalLagrangianTrainer
+from .trainer import DSICEmpiricalLagrangianTrainer, BICEmpiricalLagrangianTrainer, EPICEmpiricalLagrangianTrainer

@@ -5,10 +5,10 @@ from pathlib import Path
 import torch
 
 from Game import Model
-from Game import DSICEmpiricalLagrangianTrainer, BICEmpiricalLagrangianTrainer
+from Game import DSICEmpiricalLagrangianTrainer, BICEmpiricalLagrangianTrainer, EPICEmpiricalLagrangianTrainer
 from Game.evaluation import ArgmaxMechanism
-from Game.game import Game, ContinousErrorReportGeneration, CorrectReportGeneration, \
-    ConstantChanceReportGeneration, InvertValueReportGeneration, BinaryGame
+from Game.game import DSICGame, ContinousErrorReportGeneration, CorrectReportGeneration, \
+    ConstantChanceReportGeneration, InvertValueReportGeneration, BICGame, EPICGame
 from Game.trainer import ReportStrategy
 from Game.utility import objective_fn, utility_fn
 
@@ -22,7 +22,14 @@ REPORT_GENERATORS = {
 
 TRAINER_GENERATORS = {
     'DSIC': DSICEmpiricalLagrangianTrainer,
-    'BIC': BICEmpiricalLagrangianTrainer
+    'BIC': BICEmpiricalLagrangianTrainer,
+    'EPIC': EPICEmpiricalLagrangianTrainer
+}
+
+GAMES = {
+    'DSIC': DSICGame,
+    'BIC': BICGame,
+    'EPIC': EPICGame,
 }
 
 
@@ -34,7 +41,7 @@ def parse_args():
     parser.add_argument('--eval_dataset_size', type=int, default=200, help='Total size of the evaluation dataset')
     parser.add_argument('--players_num', type=int, default=5, help='Number of players')
     parser.add_argument('--num_hidden_layers', type=int, default=2, help='Number of hidden layers in the network')
-    parser.add_argument('--epoch_num', type=int, default=100, help='Number of training epochs')
+    parser.add_argument('--epoch_num', type=int, default=10, help='Number of training epochs')
 
     parser.add_argument('--train_batch_size', type=int, default=16, help='Batch size for training')
     parser.add_argument('--eval_batch_size', type=int, default=16, help='Batch size for evaluation')
@@ -151,6 +158,7 @@ def main(args):
 
     # Training setup
     trainer_cls = TRAINER_GENERATORS[args.compatibility]
+    game_cls = GAMES[args.compatibility]
     train_dataset_size = args.train_dataset_size
     eval_dataset_size = args.eval_dataset_size
     train_batch_size = args.train_batch_size
@@ -170,7 +178,7 @@ def main(args):
     model = Model(players_num, num_hidden_layers).to(device)
 
     # Datasets
-    train_dataset = Game(
+    train_dataset = game_cls(
         dataset_size=train_dataset_size,
         players_num=players_num,
         real_values_dist=real_values_dist,
@@ -180,7 +188,7 @@ def main(args):
         for_next_player_report_generation=next_player_report_generation
     )
     train_dl = torch.utils.data.DataLoader(train_dataset, batch_size=train_batch_size, shuffle=True)
-    eval_dataset = Game(
+    eval_dataset = game_cls(
         dataset_size=eval_dataset_size,
         players_num=players_num,
         real_values_dist=real_values_dist,
@@ -198,26 +206,39 @@ def main(args):
         rho_scheduler=rho_sched,
         device=device,
         report_strategy=report_strategy,
+        players_num=players_num,
     )
     trainer.train(train_dl, epoch_num)
 
     # Evaluation
     # Evaluation on actual case
-    trainer.evaluate_model(model, eval_dl)
-    trainer.evaluate_model(ArgmaxMechanism(players_num), eval_dl)
+    model_results = trainer.evaluate_model(model, eval_dl)
+    argmax_results = trainer.evaluate_model(ArgmaxMechanism(players_num), eval_dl)
+
+    print("Model results:")
+    print(model_results)
+    print("Argmax results:")
+    print(argmax_results)
 
     # Evaluation on binary restricted case (player values restricted to 0 and 1).
-    binary_eval_dataset = BinaryGame(
+    # TODO THIS DOESN'T WORK WELL ON CONTINOUS REPORT GENERATIONS
+    binary_eval_dataset = game_cls(
         dataset_size=eval_dataset_size,
         players_num=players_num,
+        real_values_dist=torch.distributions.Bernoulli(probs=0.5),
         independent_report_generation=independent_report_generation,
         for_player_report_generation=for_player_report_generation,
         report_strategy=report_strategy,
         for_next_player_report_generation=next_player_report_generation
     )
     binary_eval_dl = torch.utils.data.DataLoader(binary_eval_dataset, batch_size=eval_batch_size, shuffle=True)
-    trainer.binary_evaluate_model(model, binary_eval_dl)
-    trainer.binary_evaluate_model(ArgmaxMechanism(players_num), binary_eval_dl)
+    binary_model_results = trainer.binary_evaluate_model(model, binary_eval_dl)
+    binary_argmax_results = trainer.binary_evaluate_model(ArgmaxMechanism(players_num), binary_eval_dl)
+    print("Model results in binary setting:")
+    print(binary_model_results)
+    print("Argmax results in binary setting:")
+    print(binary_argmax_results)
+
 
     # Saving model
     if args.model_path is None:

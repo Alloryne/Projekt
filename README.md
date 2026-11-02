@@ -29,24 +29,14 @@ Default command:
 python main.py 
 ```
 
-Command for Two players, inverted error, self report:
+Command for Two players, inverted error, self report, DSIC:
 ```bash
 python main.py --players_num 2 --player_report_class invert_value --strategy SELF_REPORT 
 ```
 
-Command for Five players, inverted error, self report:
-```bash
-python main.py --players_num 5 --player_report_class invert_value --strategy SELF_REPORT 
-```
-
-Command for Two players, inverted error, self report:
+Command for Two players, inverted error, other report, DSIC:
 ```bash
 python main.py --players_num 2 --player_report_class invert_value --strategy OTHER_REPORT 
-```
-
-Command for Five players, inverted error, self report:
-```bash
-python main.py --players_num 5 --player_report_class invert_value --strategy OTHER_REPORT 
 ```
 
 ## Specifics of training
@@ -56,44 +46,22 @@ python main.py --players_num 5 --player_report_class invert_value --strategy OTH
 2. Heatmap of allocation for two players - can be done at inference
 3. Bar graph of regret and revenue for different architectures on the same problem - can be done at inference
 4. Compare with optimal design when it is known - can be done at inference
-5. rgt(90%) = value of regret that such that for 90% of valuations lower is achieved - can be done at inference
+5. rgt(90%) = value of regret such that for 90% of valuations lower is achieved - can be done at inference
 
-
-Ideas:
-Ideas for score misreporting:
-1. Error of reporting means that players score gets reported as $1 - s$, where $s$ is the actual score. The score gets misreported with some set probability smaller than $\frac{1}{2}$.
-2. Error of reporting means that player’s score gets reported as $s + \frac{1}{2} \mod 1 $, where $s$ is the actual score. The score gets misreported with some set probability smaller than $\frac{1}{2}$.
-3. Reported scores are actual scores with random error term from set distribution added.
-4. Reported scores are actual scores with random error term from set distribution added and then normalised back into correct range.
-
-Situations:
-1. $n$ players. Each player’s work has a score from distribution $F$, that is known to the player. The planner has to choose one of the players based on the scores that they report and additional independent reports that can be erroneous.
-2. $n$ players. Each player’s work has a score from distribution $F$. Players know their own scores and scores of the next player in some ordering of players. The planner has to choose one of the players based on the scores that they report for the next player additional independent reports that can be erroneous.
-3. $n$ players. Each player’s work has a score from distribution $F$. The player has a report of her own score that might be innacurate. The planner has to choose one of the players based on the scores that they report and additional independent reports that can be erroneous.
-4. $n$ players. Each player’s work has a score from distribution $F$. The player has a report of her own score and a score of the next player in some ordering of players that might be innacurate. The planner has to choose one of the players based on the scores that they report for the next player and additional independent reports that can be erroneous.
-
-TODO: 
-1. Implement all combinations of the above ideas with the ability to test with different parameters and save outputs.
-2. Train different models from above on the cluster.
-3. Write results as your master thesis.
-4. Send draft to promotor.
-
-# TODO NOW:
-- List of commands for training
 
 # TOOD GENERAL
-- Check the specs, for how many training epoch we want
-- Slurm script for training on the cluster
-- Testing small cases locally
-- Testing on entropy cluster
-- Run on entropy cluster
-- Prepare the document with explanation of approach 
-- -Add evaluation functions:
-  -  Misreport gradient ascent plots: (where misreports are, heatmap of score, where true report is) - can be done at inference 
-  - Heatmap of allocation for two players - can be done at inference
-  - Bar graph of regret and revenue for different architectures on the same problem - can be done at inference
-  - Compare with optimal design when it is known - can be done at inference
-  - rgt(90%) = value of regret that such that for 90% of valuations lower is achieved - can be done at inference
-- Add results graphs to document
-- Implement the theoretical best mechanism from "Selecting a winner with external referees"
-- Add a beta (bimodal distribution) to draw values from.
+1. Test the code
+1.1. Develop commands for all the necessary training setups
+1.2. Test locally for a short epoch
+1.3. Develop the metric measurment
+1.3.1 Misreport gradient ascent plots: (where misreports are, heatmap of score, where true report is)
+1.3.2. Heatmap of allocation for two players 
+1.3.3. Bar graph of regret and revenue for different architectures on the same problem 
+1.3.4. Compare with optimal design when it is known 
+1.3.5. rgt(90%) = value of regret that such that for 90% of valuations lower is achieved 
+2. Train all the models
+2.1. Create slurm script for training on cluster
+2.2. Testing on entropy cluster
+2.3. Check the specs, for how many training epoch we want
+2.4. Run on entropy cluster
+2.5. Add results graphs to document
