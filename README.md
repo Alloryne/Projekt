@@ -31,16 +31,16 @@ python main.py
 
 Commands for training the models:
 ```bash
-python main.py --players_num 2 --player_report_class invert_value --strategy SELF_REPORT --compatibility DSIC --epoch_num 30 --hidden_dim 32
-python main.py --players_num 2 --player_report_class invert_value --strategy OTHER_REPORT --compatibility DSIC --epoch_num 30 --hidden_dim 32
+python main.py --players_num 2 --player_report_class invert_value --strategy SELF_REPORT --compatibility DSIC --epoch_num 30 --hidden_dim 32 --train_batch_size 256 --train_dataset_size 25600
+python main.py --players_num 2 --player_report_class invert_value --strategy OTHER_REPORT --compatibility DSIC --epoch_num 30 --hidden_dim 32 --train_batch_size 256 --train_dataset_size 25600
 ```
 ```bash
 python main.py --players_num 3 --player_report_class invert_value --strategy SELF_REPORT --compatibility BIC --epoch_num 50 --hidden_dim 32 --train_batch_size 256 --train_dataset_size 25600 --player_accuracy 1 --independent_accuracy 0.77
 ```
 ```bash
-python main.py --players_num 2 --player_report_class invert_value --strategy OTHER_REPORT --compatibility BIC --epoch_num 30 --hidden_dim 32
-python main.py --players_num 2 --player_report_class invert_value --strategy SELF_REPORT --compatibility EPIC --epoch_num 30 --hidden_dim 32
-python main.py --players_num 2 --player_report_class invert_value --strategy OTHER_REPORT --compatibility EPIC --epoch_num 30 --hidden_dim 32
+python main.py --players_num 2 --player_report_class invert_value --strategy OTHER_REPORT --compatibility BIC --epoch_num 30 --hidden_dim 32 --train_batch_size 256 --train_dataset_size 25600
+python main.py --players_num 2 --player_report_class invert_value --strategy SELF_REPORT --compatibility EPIC --epoch_num 30 --hidden_dim 32 --train_batch_size 256 --train_dataset_size 25600
+python main.py --players_num 2 --player_report_class invert_value --strategy OTHER_REPORT --compatibility EPIC --epoch_num 30 --hidden_dim 32 --train_batch_size 256 --train_dataset_size 25600
 ```
 
 Commands for evaluating the models:

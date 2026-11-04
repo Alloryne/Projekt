@@ -652,8 +652,6 @@ class BICEmpiricalLagrangianTrainer(EmpiricalLagrangianTrainer):
             dim=-1
         )
 
-        print(model_input)
-
         # Evaluate all samples in one batch: (L*n*K, n)
         outcomes = self.model(
             model_input.reshape(-1, 2 * n)

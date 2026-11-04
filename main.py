@@ -343,4 +343,4 @@ def test_argmax(args):
 
 if __name__ == "__main__":
     arguments = parse_args()
-    test_argmax(arguments)
+    main(arguments)
