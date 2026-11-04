@@ -200,57 +200,111 @@ class BICGame(Game):
         # The second dimension is from which batched sample we take the value of reports received by them
         # The third is batch dimension, fourth the player dimension of the tensor sent to mechanism.
 
+        D = self.dataset_size
+        S = self.subbatch_size
+
+        device = self.for_player_base.device
+
+        # Indices
+        d = torch.arange(D, device=device)[:, None, None]
+        i = torch.arange(n, device=device)[None, :, None]
+        s = torch.arange(S, device=device)[None, None, :]
+
+        # Diagonal player indices
+        players = torch.arange(n, device=device)
+
+        # Helper: apply generation methods to flattened batches
+        def generate(method, values):
+            return method(values.reshape(-1)).reshape_as(values)
+
         if self.report_strategy == ReportStrategy.SELF_REPORT:
-            for i in range(n):
-                for j in range(self.dataset_size):
-                    self.for_player_base[j, i, :, i] = self.for_player_base[j, i, 0, i]
 
-                    # Change to reverse sampling instead
-                    self.true_base[j, i, :, i] = (
-                        self.for_player_report_generation.get_inverse_reports(
-                            self.for_player_base[j, i, 0, i].expand(self.subbatch_size))
-                    )
-                    self.independent_base[j, i, :, i] = (
-                        self.independent_report_generation.get_reports(self.true_base[j, i, :, i])
-                    )
-        if self.report_strategy == ReportStrategy.OTHER_REPORT:
-            for i in range(n):
-                for j in range(self.dataset_size):
-                    self.for_player_base[j, i, :, i] = self.for_player_base[j, i, 0, i]
-                    self.for_next_player_base[j, i, :, i] = self.for_next_player_base[j, i, 0, i]
+            # Repeat initial player reports across the subbatch
+            player_reports = self.for_player_base[:, players, 0, players]
 
-                    # Change to reverse sampling instead
-                    # TODO Regenerate the values based both on for_player_base and for_next_player_base
-                    self.true_base[j, i, :, i] = (
-                        self.for_player_report_generation.get_inverse_reports(
-                            self.for_player_base[j, i, 0, i].expand(self.subbatch_size))
-                    )
-                    self.independent_base[j, i, :, i] = (
-                        self.independent_report_generation.get_reports(self.true_base[j, i, :, i])
-                    )
+            player_reports = player_reports.unsqueeze(-1).expand(-1, -1, S)
 
-                    # Set next player
-                    self.true_base[j, i, :, (i + 1) % n] = (
-                        self.for_next_player_report_generation.get_inverse_reports(
-                            self.for_next_player_base[j, i, 0, i].expand(self.subbatch_size))
-                    )
+            self.for_player_base[d, i, s, i] = player_reports
 
-                    self.for_player_base[j, i, :, (i + 1) % n] = (
-                        self.for_player_report_generation.get_reports(
-                            self.true_base[j, i, :, (i + 1) % n])
-                    )
+            # Generate true values and independent reports
+            true_values = generate(
+                self.for_player_report_generation.get_inverse_reports,
+                player_reports
+            )
 
-                    self.independent_base[j, i, :, (i + 1) % n] = (
-                        self.independent_report_generation.get_reports(
-                            self.true_base[j, i, :, (i + 1) % n])
-                    )
+            self.true_base[d, i, s, i] = true_values
 
-                    # Set previous player
-                    self.for_next_player_base[j, i, :, (i - 1) % n] = (
-                        self.for_next_player_report_generation.get_reports(
-                            self.true_base[j, i, :, i]
-                        )
-                    )
+            independent_reports = generate(
+                self.independent_report_generation.get_reports,
+                true_values
+            )
+
+            self.independent_base[d, i, s, i] = independent_reports
+
+
+        elif self.report_strategy == ReportStrategy.OTHER_REPORT:
+
+            next_players = (players + 1) % n
+            previous_players = (players - 1) % n
+
+            # Get initial diagonal reports
+            player_reports = self.for_player_base[:, players, 0, players]
+            next_player_reports = self.for_next_player_base[:, players, 0, players]
+
+            player_reports = player_reports.unsqueeze(-1).expand(-1, -1, S)
+            next_player_reports = next_player_reports.unsqueeze(-1).expand(-1, -1, S)
+
+            # Repeat initial reports across the subbatch
+            self.for_player_base[d, i, s, i] = player_reports
+            self.for_next_player_base[d, i, s, i] = next_player_reports
+
+            # Generate true values for the current player
+            true_values = generate(
+                self.for_player_report_generation.get_inverse_reports,
+                player_reports
+            )
+
+            self.true_base[d, i, s, i] = true_values
+
+            # Generate independent reports for the current player
+            independent_reports = generate(
+                self.independent_report_generation.get_reports,
+                true_values
+            )
+
+            self.independent_base[d, i, s, i] = independent_reports
+
+            # Generate true values for the next player
+            next_true_values = generate(
+                self.for_next_player_report_generation.get_inverse_reports,
+                next_player_reports
+            )
+
+            self.true_base[d, i, s, next_players[None, :, None]] = next_true_values
+
+            # Generate player reports for the next player
+            next_player_reports = generate(
+                self.for_player_report_generation.get_reports,
+                next_true_values
+            )
+
+            self.for_player_base[d, i, s, next_players[None, :, None]] = next_player_reports
+
+            # Generate independent reports for the next player
+            next_independent_reports = generate(
+                self.independent_report_generation.get_reports,
+                next_true_values
+            )
+
+            self.independent_base[d, i, s, next_players[None, :, None]] = next_independent_reports
+
+            # Generate reports for the previous player
+            previous_player_reports = generate(
+                self.for_next_player_report_generation.get_reports,
+                true_values
+            )
+
+            self.for_next_player_base[d, i, s, previous_players[None, :, None]] = previous_player_reports
 
     def __getitem__(self, idx: int):
         if self.report_strategy == ReportStrategy.OTHER_REPORT:
@@ -304,7 +358,10 @@ class EPICGame(Game):
             )
 
         self.independent_reports = (
-            self.independent_report_generation.get_reports(self.true_values.repeat(self.subbatch_size)))
+            self.independent_report_generation.get_reports(
+                self.true_values.unsqueeze(-1).repeat(1, 1, self.subbatch_size)
+            )
+        )
 
 
     def __len__(self) -> int:

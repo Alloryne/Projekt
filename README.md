@@ -29,21 +29,31 @@ Default command:
 python main.py 
 ```
 
-Command for Two players, inverted error, self report, DSIC:
+Commands for training the models:
 ```bash
-python main.py --players_num 2 --player_report_class invert_value --strategy SELF_REPORT 
+python main.py --players_num 2 --player_report_class invert_value --strategy SELF_REPORT --compatibility DSIC --epoch_num 30 --hidden_dim 32
+python main.py --players_num 2 --player_report_class invert_value --strategy OTHER_REPORT --compatibility DSIC --epoch_num 30 --hidden_dim 32
+```
+```bash
+python main.py --players_num 3 --player_report_class invert_value --strategy SELF_REPORT --compatibility BIC --epoch_num 50 --hidden_dim 32 --train_batch_size 256 --train_dataset_size 25600 --player_accuracy 1 --independent_accuracy 0.77
+```
+```bash
+python main.py --players_num 2 --player_report_class invert_value --strategy OTHER_REPORT --compatibility BIC --epoch_num 30 --hidden_dim 32
+python main.py --players_num 2 --player_report_class invert_value --strategy SELF_REPORT --compatibility EPIC --epoch_num 30 --hidden_dim 32
+python main.py --players_num 2 --player_report_class invert_value --strategy OTHER_REPORT --compatibility EPIC --epoch_num 30 --hidden_dim 32
 ```
 
-Command for Two players, inverted error, other report, DSIC:
+Commands for evaluating the models:
 ```bash
-python main.py --players_num 2 --player_report_class invert_value --strategy OTHER_REPORT 
+python evaluate.py --model checkpoints/model_20261104_001946_p2_hl2_hd32_ep30_strat-SELF_REPORT_compat-BIC.pt --resolution 500 --output images/epic_heatmaps.png
+python evaluate.py --resolution 500 --output images/argmax_heatmap.png
 ```
 
 ## Specifics of training
 
 ## Metrics recorded
 1. Misreport gradient ascent plots: (where misreports are, heatmap of score, where true report is) - can be done at inference
-2. Heatmap of allocation for two players - can be done at inference
+2. Heatmap of allocation for two players - can be done at inference Done
 3. Bar graph of regret and revenue for different architectures on the same problem - can be done at inference
 4. Compare with optimal design when it is known - can be done at inference
 5. rgt(90%) = value of regret such that for 90% of valuations lower is achieved - can be done at inference
@@ -51,13 +61,12 @@ python main.py --players_num 2 --player_report_class invert_value --strategy OTH
 
 # TOOD GENERAL
 1. Test the code
-1.1. Develop commands for all the necessary training setups
+1.1. Develop commands for all the necessary training setups Done
 1.2. Test locally for a short epoch
-1.3. Develop the metric measurment
+1.3. Develop the metric measurment 
 1.3.1 Misreport gradient ascent plots: (where misreports are, heatmap of score, where true report is)
-1.3.2. Heatmap of allocation for two players 
-1.3.3. Bar graph of regret and revenue for different architectures on the same problem 
-1.3.4. Compare with optimal design when it is known 
+1.3.2. Heatmap of allocation for two players Done
+1.3.4. Compare with optimal design when it is known Done
 1.3.5. rgt(90%) = value of regret that such that for 90% of valuations lower is achieved 
 2. Train all the models
 2.1. Create slurm script for training on cluster
@@ -65,3 +74,4 @@ python main.py --players_num 2 --player_report_class invert_value --strategy OTH
 2.3. Check the specs, for how many training epoch we want
 2.4. Run on entropy cluster
 2.5. Add results graphs to document
+3. Different architecture comparisons

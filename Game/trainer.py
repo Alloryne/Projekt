@@ -30,8 +30,6 @@ class EmpiricalLagrangianTrainer(abc.ABC):
     def __init__(
             self,
             model: nn.Module,
-            objective_fn: Callable[[nn.Module, torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor],
-            utility_fn: Callable[[nn.Module, torch.Tensor, torch.Tensor, int], torch.Tensor],
             rho_scheduler: Callable[[int], float],
             players_num: int = 2,
             gamma: float = 1e-1,
@@ -42,9 +40,6 @@ class EmpiricalLagrangianTrainer(abc.ABC):
             device: Optional[torch.device] = None,
             report_strategy: ReportStrategy = ReportStrategy.SELF_REPORT
     ):
-        self.model = model
-        self.objective_fn = objective_fn
-        self.utility_fn = utility_fn
         self.players_num = players_num
         self.rho_scheduler = rho_scheduler
         self.gamma = gamma
@@ -55,8 +50,8 @@ class EmpiricalLagrangianTrainer(abc.ABC):
         self.device = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.report_strategy = report_strategy
 
+        self.model = model
         self.model.to(self.device)
-
         self.lambda_vec = torch.zeros(players_num, device=self.device)
         self.optimizer = torch.optim.SGD(self.model.parameters(), lr=self.eta)
 
@@ -91,16 +86,33 @@ class EmpiricalLagrangianTrainer(abc.ABC):
         return torch.zeros(self.players_num, device=self.device)
 
     @abstractmethod
+    def _binary_get_regrets(self):
+        return torch.zeros(self.players_num, device=self.device)
+
+    @abstractmethod
     def _get_objective(
-            self
+            self,
     ) -> torch.Tensor:
         if self.next_player_reports is None:
-            honest_reports = self.for_player_reports.clone()
+            honest_reports = self.for_player_reports
         else:
-            honest_reports = self.next_player_reports.clone()
-        return self.objective_fn(self.model, self.independent_reports, honest_reports, self.true_reports)
+            honest_reports = self.next_player_reports
+
+        # Construct model input: (B, 2*n)
+        model_input = torch.cat(
+            [self.independent_reports, honest_reports],
+            dim=-1
+        )
+
+        # Model output: (B, n)
+        outcomes = self.model(model_input)
+
+        # Planner utility: (B,)
+        planner_util = (outcomes * self.true_reports).sum(dim=1)
+
+        return planner_util.mean()
     
-    def train_one_epoch(self, dataloader: torch.utils.data.DataLoader):
+    def _train_one_epoch(self, dataloader: torch.utils.data.DataLoader, epoch_num=0):
         """
         One epoch loop over minibatches S_t.
         dataloader batch
@@ -114,7 +126,7 @@ class EmpiricalLagrangianTrainer(abc.ABC):
         t = 0
         metrics_list = []
 
-        pbar = tqdm(dataloader, desc="Epoch training")
+        pbar = tqdm(dataloader, desc=f"Epoch {epoch_num}")
 
         for batch in pbar:
             self._set_sample(
@@ -169,22 +181,28 @@ class EmpiricalLagrangianTrainer(abc.ABC):
 
         return metrics_list
 
-    def train(self, dataloader, epoch_n: int):
+    def train(self, model, dataloader, epoch_n: int):
         """
         Train for epoch_n epochs (each epoch loops over dataloader once).
         """
 
+        self.model = model
+        self.model.to(self.device)
+        self.lambda_vec = torch.zeros(self.players_num, device=self.device)
+        self.optimizer = torch.optim.SGD(self.model.parameters(), lr=self.eta)
+
         metrics_list_total = []
-        for epoch in range(epoch_n):
-            metrics_list = self.train_one_epoch(dataloader)
+        for epoch_num in range(epoch_n):
+            metrics_list = self._train_one_epoch(dataloader, epoch_num=epoch_num)
             metrics_list_total.append(metrics_list)
 
         return metrics_list_total
 
-    def evaluate_model(
+    def _implement_evaluate_model(
             self,
             model: nn.Module,
             dataloader: torch.utils.data.DataLoader,
+            get_regrets
     ):
         """
         Evaluate model over the dataloader.
@@ -198,6 +216,7 @@ class EmpiricalLagrangianTrainer(abc.ABC):
         """
         device = self.device
         model.eval()
+        self.model = model
 
         total_objective = 0.0
         total_regret = torch.zeros(self.players_num, device=device)
@@ -213,14 +232,12 @@ class EmpiricalLagrangianTrainer(abc.ABC):
 
                 # --- compute regrets ---
                 # For each i, compare truthful vs misreport where only i deviates.
-                regrets = []
 
                 misreports_prime = self._optimize_misreports(
                     self.eval_misreport_optimization_loops,
-
                 )
 
-                regrets_per_player = self._get_regrets_from_misreports(misreports_prime)
+                regrets_per_player = get_regrets(misreports_prime)
                 total_regret += regrets_per_player
                 total_batches += 1
 
@@ -236,56 +253,27 @@ class EmpiricalLagrangianTrainer(abc.ABC):
             "regret_per_player": avg_regret_per_player
         }
 
-    @abstractmethod
-    def _binary_get_regrets(self):
-        return torch.zeros(self.players_num, device=self.device)
+    def evaluate_model(
+            self,
+            model: nn.Module,
+            dataloader: torch.utils.data.DataLoader,
+    ):
+        return self._implement_evaluate_model(
+            model=model,
+            dataloader=dataloader,
+            get_regrets=self._get_regrets_from_misreports
+        )
 
     def binary_evaluate_model(
             self,
             model: nn.Module,
             dataloader: torch.utils.data.DataLoader,
     ):
-        """
-        Evaluate model over the binary case dataloader.
-
-        Returns a dict:
-        {
-            'objective': float,
-            'avg_regret': float,
-            'max_regret': float
-        }
-        """
-        device = self.device
-        model.eval()
-
-        total_objective = 0.0
-        total_regret = torch.zeros(self.players_num, device=device)
-        total_batches = 0
-
-        with torch.no_grad():
-            for batch in dataloader:
-                self._set_sample(batch)
-
-                # --- objective ---
-                objective = self._get_objective()
-                total_objective += objective.item()
-
-                # --- compute regrets ---
-                regrets = self._binary_get_regrets()  # (n,)
-                total_regret += regrets
-                total_batches += 1
-
-        # aggregate
-        avg_objective = total_objective / total_batches
-        avg_regret_per_player = (total_regret / total_batches).cpu().numpy()
-        max_regret = avg_regret_per_player.max()
-
-        return {
-            "objective": avg_objective,
-            "avg_regret": avg_regret_per_player.mean(),
-            "max_regret": max_regret,
-            "regret_per_player": avg_regret_per_player
-        }
+        return self._implement_evaluate_model(
+            model=model,
+            dataloader=dataloader,
+            get_regrets=(lambda x: self._binary_get_regrets())
+        )
 
 
 class DSICEmpiricalLagrangianTrainer(EmpiricalLagrangianTrainer):
@@ -309,56 +297,61 @@ class DSICEmpiricalLagrangianTrainer(EmpiricalLagrangianTrainer):
             self,
             misreport_optimization_loops: int,
     ) -> torch.Tensor:
-        """
-        For each sample in batch for each player calculates misreport maximising regret.
-        If trainer has DSIC constraint type then a player misreport is a vector that maximizes ex post regret:
-        expected loss of utility when reporting truthfully, compared to when reporting optimally with knowledge
-        of other players re ports..
-        :param misreport_optimization_loops:
-        self.independent_reports: vector that has the independent reports, shape (B, n)
-        self.for_player_reports: vector that has the reports for players, shape (B, n)
-        self.next_player_reports: vector that has the next reports, shape (B, n)
-        :return: a tensor of size (B, n)
-        """
+
         B, n = self.B, self.players_num
+        players = torch.arange(n, device=self.device)
 
         if self.next_player_reports is None:
             honest_reports = self.for_player_reports.clone()
         else:
             honest_reports = self.next_player_reports.clone()
 
-        # Initialize misreports
-        misreports_prime = torch.rand_like(honest_reports, device=self.device, requires_grad=True)
+        # One misreport per sample and player: (B, n)
+        misreports_prime = torch.rand_like(
+            honest_reports,
+            requires_grad=True
+        )
 
         for _ in range(misreport_optimization_loops):
+
             if misreports_prime.grad is not None:
-                misreports_prime.grad.detach_()
-                misreports_prime.grad.zero_()
+                misreports_prime.grad = None
 
-            reports_with_misreports = honest_reports.unsqueeze(0).repeat(n, 1, 1).clone()  # (n, B, n)
+            # Create a separate report profile for each player: (n, B, n)
+            reports_with_misreports = honest_reports.unsqueeze(0).repeat(n, 1, 1)
 
+            # Replace each player's own report
             for i in range(n):
                 reports_with_misreports[i, :, i] = misreports_prime[:, i]
-            utils = []
 
-            for i in range(n):
-                u_i = self.utility_fn(
-                    self.model,
-                    self.independent_reports,  # shared (B, n)
-                    reports_with_misreports[i],  # (B, n) for player i
-                    i
-                )
-                utils.append(u_i)
-            utils_stack = torch.stack(utils, dim=0)  # (n, B)
+            # Expand independent reports for all players: (n, B, n)
+            independent = self.independent_reports.unsqueeze(0).expand(n, -1, -1)
 
-            scalar = utils_stack.sum()
+            # Construct model inputs: (n, B, 2*n)
+            model_input = torch.cat(
+                [independent, reports_with_misreports],
+                dim=-1
+            )
+
+            # Evaluate all players and samples in one call: (n, B, n)
+            outcomes = self.model(
+                model_input.reshape(n * B, 2 * n)
+            ).reshape(n, B, n)
+
+            # Extract each player's own utility: (n, B)
+            utils = outcomes.gather(
+                dim=2,
+                index=players.view(n, 1, 1).expand(n, B, 1)
+            ).squeeze(-1)
+
+            scalar = utils.sum()
             scalar.backward()
 
             with torch.no_grad():
                 if misreports_prime.grad is None:
                     break
+
                 misreports_prime += self.gamma * misreports_prime.grad
-                misreports_prime.grad.zero_()
 
         return misreports_prime.detach()
 
@@ -366,68 +359,127 @@ class DSICEmpiricalLagrangianTrainer(EmpiricalLagrangianTrainer):
             self,
             misreports_prime
     ) -> torch.Tensor:
-        n = self.players_num
 
-        regrets_per_player = torch.zeros(n, device=self.device)
-        
+        n = self.players_num
+        B = self.B
+        players = torch.arange(n, device=self.device)
+
         if self.next_player_reports is None:
             honest_reports = self.for_player_reports.clone()
         else:
             honest_reports = self.next_player_reports.clone()
-            
+
+        # Construct one misreport profile per player: (n, B, n)
+        reports_with_misreports = honest_reports.unsqueeze(0).expand(n, -1, -1).clone()
+
+        # Replace each player's own report
         for i in range(n):
-            # reports for misreport case
-            v_reports_mis = honest_reports.clone()
-            v_reports_mis[:, i] = misreports_prime[:, i]
+            reports_with_misreports[i, :, i] = misreports_prime[:, i]
 
-            u_mis = self.utility_fn(self.model, self.independent_reports, v_reports_mis, i)  # (B,)
+        # Expand independent reports: (n, B, n)
+        independent = self.independent_reports.unsqueeze(0).expand(n, -1, -1)
 
-            # truthful utility
-            u_truth = self.utility_fn(self.model, self.independent_reports, honest_reports, i)  # (B,)
+        # Evaluate all misreport profiles in one model call
+        misreport_input = torch.cat(
+            [independent, reports_with_misreports],
+            dim=-1
+        ).reshape(n * B, 2 * n)
 
-            regret = (u_mis - u_truth)  # (B,)
-            mean_regret = regret.mean()
-            regrets_per_player[i] = mean_regret
+        misreport_outcomes = self.model(misreport_input).reshape(n, B, n)
+
+        # Extract each player's own utility: (n, B)
+        u_mis = misreport_outcomes.gather(
+            dim=2,
+            index=players.view(n, 1, 1).expand(n, B, 1)
+        ).squeeze(-1)
+
+        # Evaluate truthful reports once: (B, n)
+        truth_input = torch.cat(
+            [self.independent_reports, honest_reports],
+            dim=-1
+        )
+
+        truth_outcomes = self.model(truth_input)
+
+        # Extract each player's truthful utility: (n, B)
+        u_truth = truth_outcomes[:, players].T
+
+        # Mean regret for each player: (n,)
+        regrets_per_player = (u_mis - u_truth).mean(dim=1)
+
         return regrets_per_player
 
     def _get_objective(
             self,
     ) -> torch.Tensor:
         if self.next_player_reports is None:
-            honest_reports = self.for_player_reports.clone()
+            honest_reports = self.for_player_reports
         else:
-            honest_reports = self.next_player_reports.clone()
-        return self.objective_fn(self.model, self.independent_reports, honest_reports, self.true_reports)
+            honest_reports = self.next_player_reports
 
-    def _binary_get_regrets(
-            self,
-    ) -> torch.Tensor:
+        # Construct model input: (B, 2*n)
+        model_input = torch.cat(
+            [self.independent_reports, honest_reports],
+            dim=-1
+        )
+
+        # Model output: (B, n)
+        outcomes = self.model(model_input)
+
+        # Planner utility: (B,)
+        planner_util = (outcomes * self.true_reports).sum(dim=1)
+
+        return planner_util.mean()
+
+    def _binary_get_regrets(self) -> torch.Tensor:
         n = self.players_num
-        model = self.model
-
-        regrets = []
 
         if self.next_player_reports is None:
-            honest_reports = self.for_player_reports.clone()
+            honest_reports = self.for_player_reports
         else:
-            honest_reports = self.next_player_reports.clone()
+            honest_reports = self.next_player_reports
+
+        # Truthful outcomes: (B, n)
+        truth_input = torch.cat(
+            [self.independent_reports, honest_reports],
+            dim=-1
+        )
+        outcomes_truth = self.model(truth_input)
+
+        # Create zero and one misreport profiles: (n, B, n)
+        reports_0 = honest_reports.unsqueeze(0).expand(n, -1, -1).clone()
+        reports_1 = honest_reports.unsqueeze(0).expand(n, -1, -1).clone()
+
+        players = torch.arange(n, device=self.device)
 
         for i in range(n):
-            u_truth = self.utility_fn(model, self.independent_reports, honest_reports, i)
+            reports_0[i, :, i] = 0
+            reports_1[i, :, i] = 1
 
-            v_reports_0 = honest_reports.clone()
-            v_reports_1 = honest_reports.clone()
+        # Expand independent reports: (n, B, n)
+        independent = self.independent_reports.unsqueeze(0).expand(n, -1, -1)
 
-            v_reports_0[:, i] = 0
-            v_reports_1[:, i] = 1
+        # Evaluate all zero misreports: (n, B, n)
+        input_0 = torch.cat([independent, reports_0], dim=-1)
+        outcomes_0 = self.model(input_0.reshape(-1, 2 * n)).reshape(n, self.B, n)
 
-            u_0 = self.utility_fn(model, self.independent_reports, v_reports_0, i)
-            u_1 = self.utility_fn(model, self.independent_reports, v_reports_1, i)
-            u_mis = torch.maximum(u_0, u_1)
+        # Evaluate all one misreports: (n, B, n)
+        input_1 = torch.cat([independent, reports_1], dim=-1)
+        outcomes_1 = self.model(input_1.reshape(-1, 2 * n)).reshape(n, self.B, n)
 
-            regret_i = (u_mis - u_truth).mean()
-            regrets.append(regret_i)
-        return torch.stack(regrets)
+        # Extract each player's own utility: (n, B)
+        player_indices = players.view(n, 1, 1).expand(n, self.B, 1)
+
+        u_0 = outcomes_0.gather(2, player_indices).squeeze(-1)
+        u_1 = outcomes_1.gather(2, player_indices).squeeze(-1)
+
+        # Truthful utility for each player: (n, B)
+        u_truth = outcomes_truth.T
+
+        # Maximum binary misreport utility and mean regret
+        u_mis = torch.maximum(u_0, u_1)
+
+        return (u_mis - u_truth).mean(dim=1)
 
 
 class BICEmpiricalLagrangianTrainer(EmpiricalLagrangianTrainer):
@@ -438,7 +490,7 @@ class BICEmpiricalLagrangianTrainer(EmpiricalLagrangianTrainer):
 
     def __init__(
             self,
-            **kwargs
+            **kwargs,
     ):
         super().__init__(**kwargs)
 
@@ -473,47 +525,59 @@ class BICEmpiricalLagrangianTrainer(EmpiricalLagrangianTrainer):
         this is a misreport that maximises expected utility over all games where the player gets the value
         from the batched game.
         """
+        n = self.players_num
+        L = self.L
 
-        # Initialize misreports
-        misreports_prime = torch.rand((self.L, self.players_num, self.K), device=self.device, requires_grad=True)
+        misreports_prime = torch.rand(
+            (L, n, self.K),
+            device=self.device,
+            requires_grad=True
+        )
 
         for _ in range(misreport_optimization_loops):
+
             if misreports_prime.grad is not None:
-                misreports_prime.grad.detach_()
                 misreports_prime.grad.zero_()
 
-            if self.next_player_base is None:
-                reports_with_misreports = self.for_player_base.clone()
-            else:
-                reports_with_misreports = self.next_player_base.clone()
-            # (L, n, K, n)
+            reports_with_misreports = (
+                self.for_player_base.clone()
+                if self.next_player_base is None
+                else self.next_player_base.clone()
+            )
 
-            # TODO Replace loops with vectorized operations
+            # Replace each player's own report
             for i in range(self.players_num):
-                for j in range(self.L):
-                    reports_with_misreports[j, i, :, i] = misreports_prime[j, i]
+                reports_with_misreports[:, i, :, i] = misreports_prime[:, i, :]
 
-            utils = []
+            # Concatenate independent and player reports
+            # Shape: (L, n, K, 2*n)
+            model_input = torch.cat(
+                [self.independent_base, reports_with_misreports],
+                dim=-1
+            )
 
-            for i in range(self.players_num):
-                for j in range(self.L):
-                    u_i_j = self.utility_fn(
-                        self.model,
-                        self.independent_base[j, i],  # shared (K, n)
-                        reports_with_misreports[j, i],  # (K, n) for player i
-                        i
-                    )
-                    utils.append(u_i_j)
-            utils_stack = torch.stack(utils, dim=0)  # (n*L, L)
+            # Evaluate all samples simultaneously
+            # Shape: (L*n*K, 2*n)
+            model_input = model_input.reshape(-1, 2 * n)
 
-            scalar = utils_stack.sum()
+            # Model output: (L*n*K, n)
+            outcomes = self.model(model_input)
+
+            # Reshape: (L, n, K, n)
+            outcomes = outcomes.reshape(L, n, self.K, n)
+
+            # Extract each player's own allocation
+            # Shape: (L, n, K)
+            utils = outcomes.diagonal(dim1=1, dim2=3)
+
+            scalar = utils.sum()
             scalar.backward()
 
             with torch.no_grad():
                 if misreports_prime.grad is None:
                     break
+
                 misreports_prime += self.gamma * misreports_prime.grad
-                misreports_prime.grad.zero_()
 
         return misreports_prime.detach()
 
@@ -522,82 +586,134 @@ class BICEmpiricalLagrangianTrainer(EmpiricalLagrangianTrainer):
             misreports_prime,
     ) -> torch.Tensor:
 
-        regrets_per_player = torch.zeros(self.players_num, device=self.device)
+        n = self.players_num
+        L = self.L
+        players = torch.arange(n, device=self.device)
 
-        if self.next_player_base is None:
-            honest_base = self.for_player_base.clone()
-        else:
-            honest_base = self.next_player_base.clone()
+        # Construct truthful and misreport report tensors: (L, n, K, n)
+        honest_base = (
+            self.for_player_base.clone()
+            if self.next_player_base is None
+            else self.next_player_base.clone()
+        )
 
         misreport_base = honest_base.clone()
 
-        for i in range(self.players_num):
-            for j in range(self.L):
-                misreport_base[j, i, :, i] = misreports_prime[j, i]
+        # Replace each player's own report
+        for i in range(n):
+            misreport_base[:, i, :, i] = misreports_prime[:, i, :]
 
-        for i in range(self.players_num):
-            regrets = []
-            for j in range(self.L):
-                # reports for misreport case
-                u_mis = self.utility_fn(self.model, self.independent_base[j, i], misreport_base[j, i], i)  # (B,)
+        # Build model inputs: (L, n, K, 2*n)
+        honest_input = torch.cat(
+            [self.independent_base, honest_base],
+            dim=-1
+        ).reshape(-1, 2 * n)
 
-                # truthful utility
-                u_truth = self.utility_fn(self.model, self.independent_base[j, i], honest_base[j, i], i)  # (B,)
+        misreport_input = torch.cat(
+            [self.independent_base, misreport_base],
+            dim=-1
+        ).reshape(-1, 2 * n)
 
-                regret = (u_mis - u_truth)  # (B,)
-                regrets.append(regret)
-            regrets = torch.stack(regrets, dim=0)
-            mean_regret = regrets.mean()
-            regrets_per_player[i] = mean_regret
+        # Evaluate both cases
+        honest_outcomes = self.model(honest_input).reshape(L, n, self.K, n)
+        misreport_outcomes = self.model(misreport_input).reshape(L, n, self.K, n)
+
+        # Extract each player's own utility: (L, n, K)
+        player_indices = players.view(1, n, 1, 1).expand(L, n, self.K, 1)
+
+        u_truth = honest_outcomes.gather(
+            dim=3,
+            index=player_indices
+        ).squeeze(-1)
+
+        u_mis = misreport_outcomes.gather(
+            dim=3,
+            index=player_indices
+        ).squeeze(-1)
+
+        # Average over L and K, leaving one regret per player
+        regrets_per_player = (u_mis - u_truth).mean(dim=(0, 2))
+
         return regrets_per_player
 
-    def _get_objective(
-            self,
-    ) -> torch.Tensor:
-        objectives = []
-        for i in range(self.players_num):
-            for j in range(self.for_player_reports.shape[0]):
-                objective = self.objective_fn(
-                    self.model,
-                    self.independent_base[j, i],
-                    self.for_player_base[j, i],
-                    self.true_base[j, i])
-                objectives.append(objective)
-        objectives_stack = torch.stack(objectives, dim=0)
+    def _get_objective(self) -> torch.Tensor:
+        n = self.players_num
+        L = self.L
 
-        return objectives_stack.mean()
+        honest_base = (
+            self.for_player_base.clone()
+            if self.next_player_base is None
+            else self.next_player_base.clone()
+        )
+
+        # Concatenate independent and player reports: (L, n, K, 2*n)
+        model_input = torch.cat(
+            [self.independent_base, honest_base],
+            dim=-1
+        )
+
+        print(model_input)
+
+        # Evaluate all samples in one batch: (L*n*K, n)
+        outcomes = self.model(
+            model_input.reshape(-1, 2 * n)
+        ).reshape(L, n, self.K, n)
+
+
+        # Planner utility for each sample: (L, n, K)
+        planner_util = (
+                outcomes * self.true_base
+        ).sum(dim=-1)
+        return planner_util.mean()
 
     def _binary_get_regrets(self):
-        model = self.model
+        n = self.players_num
+        L = self.L
+        players = torch.arange(n, device=self.device)
 
-        regrets_per_player = torch.zeros(self.players_num, device=self.device)
-
-        if self.next_player_base is None:
-            honest_base = self.for_player_base.clone()
-        else:
-            honest_base = self.next_player_base.clone()
+        # Honest reports: (L, n, K, n)
+        honest_base = (
+            self.for_player_base.clone()
+            if self.next_player_base is None
+            else self.next_player_base.clone()
+        )
 
         misreport_base_0 = honest_base.clone()
         misreport_base_1 = honest_base.clone()
 
-        for i in range(self.players_num):
+        # Set each player's own report to 0 or 1
+        for i in range(n):
             misreport_base_0[:, i, :, i] = 0
             misreport_base_1[:, i, :, i] = 1
 
-        for i in range(self.players_num):
-            regrets = []
-            for j in range(self.L):
-                u_truth = self.utility_fn(model, self.independent_base[j, i], self.for_player_base[j, i], i)
-                u_0 = self.utility_fn(model, self.independent_base[j, i], misreport_base_0[j, i], i)
-                u_1 = self.utility_fn(model, self.independent_base[j, i], misreport_base_1[j, i], i)
+        def evaluate(reports):
+            model_input = torch.cat(
+                [self.independent_base, reports],
+                dim=-1
+            ).reshape(-1, 2 * n)
 
-                u_mis = torch.maximum(u_0.mean(), u_1.mean())
-                regret = u_mis - u_truth.mean()
-                regrets.append(regret)
+            # (L, n, K, n)
+            return self.model(model_input).reshape(L, n, self.K, n)
 
-            regrets = torch.stack(regrets, dim=0)
-            mean_regret = regrets.mean()
-            regrets_per_player[i] = mean_regret
+        outcomes_truth = evaluate(honest_base)
+        outcomes_0 = evaluate(misreport_base_0)
+        outcomes_1 = evaluate(misreport_base_1)
+
+        # Extract each player's own utility: (L, n, K)
+        player_indices = players.view(1, n, 1, 1).expand(L, n, self.K, 1)
+
+        u_truth = outcomes_truth.gather(3, player_indices).squeeze(-1)
+        u_0 = outcomes_0.gather(3, player_indices).squeeze(-1)
+        u_1 = outcomes_1.gather(3, player_indices).squeeze(-1)
+
+        # Average over K, then choose the best binary misreport for each (L, player)
+        u_mis = torch.maximum(
+            u_0.mean(dim=2),
+            u_1.mean(dim=2)
+        )
+
+        regrets_per_player = (u_mis - u_truth.mean(dim=2)).mean(dim=0)
+
         return regrets_per_player
 
 
@@ -626,60 +742,80 @@ class EPICEmpiricalLagrangianTrainer(EmpiricalLagrangianTrainer):
             self,
             misreport_optimization_loops: int,
     ) -> torch.Tensor:
-        """
-        For each sample in batch for each player calculates misreport maximising regret.
-        If trainer has DSIC constraint type then a player misreport is a vector that maximizes ex post regret:
-        expected loss of utility when reporting truthfully, compared to when reporting optimally with knowledge
-        of other players re ports..
-        :param misreport_optimization_loops:
-        self.independent_reports: vector that has the independent reports, shape (B, n)
-        self.for_player_reports: vector that has the reports for players, shape (B, n)
-        self.next_player_reports: vector that has the next reports, shape (B, n)
-        :return: a tensor of size (B, n)
-        """
+
+        n = self.players_num
+        L = self.L
+        K = self.K
+
         if self.next_player_reports is None:
             honest_reports = self.for_player_reports.clone()
         else:
             honest_reports = self.next_player_reports.clone()
 
-        # Initialize misreports
-        misreports_prime = torch.rand_like(honest_reports, device=self.device, requires_grad=True)
+        # Initialize misreports: (L, n)
+        misreports_prime = torch.rand_like(
+            honest_reports,
+            requires_grad=True
+        )
+
+        players = torch.arange(n, device=self.device)
 
         for _ in range(misreport_optimization_loops):
-            if misreports_prime.grad is not None:
-                misreports_prime.grad.detach_()
-                misreports_prime.grad.zero_()
 
-            reports_with_misreports = honest_reports.unsqueeze(0).repeat(self.players_num, 1, 1).clone()  # (n, L, n)
+            misreports_prime.grad = None
 
-            for i in range(self.players_num):
+            # Create one report profile per player: (n, L, n)
+            reports_with_misreports = honest_reports.unsqueeze(0).expand(
+                n, -1, -1
+            ).clone()
+
+            for i in range(n):
                 reports_with_misreports[i, :, i] = misreports_prime[:, i]
-            utils = []
 
-            for i in range(self.players_num):
-                subbatch_utils = []
-                for j in range(self.K):
-                    u_i = self.utility_fn(  # (L)
-                        self.model,
-                        self.independent_reports[:, :, j],  # shared (L, n)
-                        reports_with_misreports[i],  # (L, n) for player i
-                        i
-                    )
-                    subbatch_utils.append(u_i)
-                subbatch_utils_stack = torch.stack(utils, dim=0)  # (K, L)
-                scalar = subbatch_utils_stack.mean(dim=0)
-                utils.append(scalar)
+            # Independent reports: (K, L, n)
+            independent = self.independent_reports.permute(2, 0, 1)
 
-            utils_stack = torch.stack(utils, dim=0)  # (n, L)
+            # Expand independent reports: (n, K, L, n)
+            independent = independent.unsqueeze(0).expand(n, -1, -1, -1)
 
-            scalar = utils_stack.sum()
+            # Expand player reports: (n, K, L, n)
+            player_reports = reports_with_misreports.unsqueeze(1).expand(
+                -1, K, -1, -1
+            )
+
+            # Model input: (n, K, L, 2*n)
+            model_input = torch.cat(
+                [independent, player_reports],
+                dim=-1
+            )
+
+            # Evaluate all players and K subbatches simultaneously
+            outcomes = self.model(
+                model_input.reshape(-1, 2 * n)
+            ).reshape(n, K, L, n)
+
+            # Extract each player's own utility: (n, K, L)
+            player_indices = players.view(n, 1, 1, 1).expand(
+                n, K, L, 1
+            )
+
+            utils = outcomes.gather(
+                dim=3,
+                index=player_indices
+            ).squeeze(-1)
+
+            # Average over K: (n, L)
+            utils = utils.mean(dim=1)
+
+            # Sum over players and samples
+            scalar = utils.sum()
             scalar.backward()
 
             with torch.no_grad():
                 if misreports_prime.grad is None:
                     break
+
                 misreports_prime += self.gamma * misreports_prime.grad
-                misreports_prime.grad.zero_()
 
         return misreports_prime.detach()
 
@@ -687,76 +823,177 @@ class EPICEmpiricalLagrangianTrainer(EmpiricalLagrangianTrainer):
             self,
             misreports_prime
     ) -> torch.Tensor:
-        n = self.players_num
 
-        regrets_per_player = torch.zeros(n, device=self.device)
+        n = self.players_num
+        L = self.L
+        K = self.K
 
         if self.next_player_reports is None:
-            honest_reports = self.for_player_reports.clone()
+            honest_reports = self.for_player_reports
         else:
-            honest_reports = self.next_player_reports.clone()
+            honest_reports = self.next_player_reports
+
+        players = torch.arange(n, device=self.device)
+
+        # Create one report profile per player: (n, L, n)
+        reports_with_misreports = honest_reports.unsqueeze(0).expand(
+            n, -1, -1
+        ).clone()
 
         for i in range(n):
-            # reports for misreport case
-            mean_regrets = []
-            for j in range(self.K):
-                v_reports_mis = honest_reports.clone()
-                v_reports_mis[:, i] = misreports_prime[:, i]
+            reports_with_misreports[i, :, i] = misreports_prime[:, i]
 
-                u_mis = self.utility_fn(self.model, self.independent_reports[:, :, j], v_reports_mis, i)  # (L,)
+        # Independent reports: (K, L, n)
+        independent = self.independent_reports.permute(2, 0, 1)
 
-                # truthful utility
-                u_truth = self.utility_fn(self.model, self.independent_reports[:, :, j], honest_reports, i)  # (L,)
+        # Expand to (n, K, L, n)
+        independent = independent.unsqueeze(0).expand(n, -1, -1, -1)
 
-                regret = (u_mis - u_truth)  # (L,)
-                mean_regret = regret.mean()
-                mean_regrets.append(mean_regret)
-            mean_regret = torch.stack(mean_regrets).mean()
-            regrets_per_player[i] = mean_regret
+        # Misreport inputs: (n, K, L, 2*n)
+        misreport_input = torch.cat(
+            [
+                independent,
+                reports_with_misreports.unsqueeze(1).expand(-1, K, -1, -1)
+            ],
+            dim=-1
+        )
+
+        # Evaluate all misreports: (n, K, L, n)
+        outcomes_mis = self.model(
+            misreport_input.reshape(-1, 2 * n)
+        ).reshape(n, K, L, n)
+
+        # Extract each player's own utility: (n, K, L)
+        player_indices = players.view(n, 1, 1, 1).expand(n, K, L, 1)
+
+        u_mis = outcomes_mis.gather(
+            dim=3,
+            index=player_indices
+        ).squeeze(-1)
+
+        # Truthful inputs: (K, L, 2*n)
+        truth_input = torch.cat(
+            [
+                self.independent_reports.permute(2, 0, 1),
+                honest_reports.unsqueeze(0).expand(K, -1, -1)
+            ],
+            dim=-1
+        )
+
+        # Evaluate truthful reports: (K, L, n)
+        outcomes_truth = self.model(
+            truth_input.reshape(-1, 2 * n)
+        ).reshape(K, L, n)
+
+        # Rearrange truthful utilities to (n, K, L)
+        u_truth = outcomes_truth.permute(2, 0, 1)
+
+        # Average regret over K and L for each player
+        regrets_per_player = (u_mis - u_truth).mean(dim=(1, 2))
+
         return regrets_per_player
 
-    def _get_objective(
-            self,
-    ) -> torch.Tensor:
-        if self.next_player_reports is None:
-            honest_reports = self.for_player_reports.clone()
-        else:
-            honest_reports = self.next_player_reports.clone()
-        objectives = []
-        for j in range(self.K):
-            objective = self.objective_fn(self.model, self.independent_reports[:, :, j], honest_reports, self.true_reports)
-            objectives.append(objective)
-        objective = torch.stack(objectives).mean()
-        return objective
-
-    def _binary_get_regrets(
-            self,
-    ) -> torch.Tensor:
+    def _get_objective(self) -> torch.Tensor:
         n = self.players_num
-        model = self.model
+        L = self.L
+        K = self.K
 
-        regrets = []
+        honest_reports = (
+            self.for_player_reports
+            if self.next_player_reports is None
+            else self.next_player_reports
+        )
 
-        if self.next_player_reports is None:
-            honest_reports = self.for_player_reports.clone()
-        else:
-            honest_reports = self.next_player_reports.clone()
+        # Independent reports: (K, L, n)
+        independent = self.independent_reports.permute(2, 0, 1)
+
+        # Expand truthful reports: (K, L, n)
+        honest = honest_reports.unsqueeze(0).expand(K, -1, -1)
+
+        # Model input: (K*L, 2*n)
+        model_input = torch.cat(
+            [independent, honest],
+            dim=-1
+        ).reshape(K * L, 2 * n)
+
+        # Model output: (K, L, n)
+        outcomes = self.model(model_input).reshape(K, L, n)
+
+        # Expand true reports: (K, L, n)
+        true_reports = self.true_reports.unsqueeze(0).expand(K, -1, -1)
+
+        # Planner utility
+        planner_util = (outcomes * true_reports).sum(dim=-1)
+
+        return planner_util.mean()
+
+    def _binary_get_regrets(self) -> torch.Tensor:
+        n = self.players_num
+        L = self.L
+        K = self.K
+
+        honest_reports = (
+            self.for_player_reports
+            if self.next_player_reports is None
+            else self.next_player_reports
+        )
+
+        players = torch.arange(n, device=self.device)
+
+        # Create zero and one misreport profiles: (n, L, n)
+        reports_0 = honest_reports.unsqueeze(0).expand(n, -1, -1).clone()
+        reports_1 = honest_reports.unsqueeze(0).expand(n, -1, -1).clone()
 
         for i in range(n):
+            reports_0[i, :, i] = 0
+            reports_1[i, :, i] = 1
 
-            v_reports_0 = honest_reports.clone()
-            v_reports_1 = honest_reports.clone()
+        # Independent reports: (K, L, n)
+        independent = self.independent_reports.permute(2, 0, 1)
 
-            v_reports_0[:, i] = 0
-            v_reports_1[:, i] = 1
+        # Expand independent reports: (n, K, L, n)
+        independent = independent.unsqueeze(0).expand(n, -1, -1, -1)
 
-            subregrets = []
-            for j in range(self.K):
-                u_truth = self.utility_fn(model, self.independent_reports, honest_reports, i)
-                u_0 = self.utility_fn(model, self.independent_reports, v_reports_0, i)
-                u_1 = self.utility_fn(model, self.independent_reports, v_reports_1, i)
-                u_mis = torch.maximum(u_0, u_1)
-                subregrets.append(u_mis - u_truth)
-            regret_i = torch.stack(subregrets).mean()
-            regrets.append(regret_i)
-        return torch.stack(regrets)
+        # Truthful reports: (K, L, n)
+        honest = honest_reports.unsqueeze(0).expand(K, -1, -1)
+
+        # Truthful model evaluation
+        truth_input = torch.cat(
+            [independent[0], honest],
+            dim=-1
+        ).reshape(K * L, 2 * n)
+
+        # (K, L, n)
+        outcomes_truth = self.model(truth_input).reshape(K, L, n)
+
+        # Expand zero and one reports: (n, K, L, n)
+        reports_0 = reports_0.unsqueeze(1).expand(-1, K, -1, -1)
+        reports_1 = reports_1.unsqueeze(1).expand(-1, K, -1, -1)
+
+        # Misreport model inputs: (n, K, L, 2*n)
+        input_0 = torch.cat([independent, reports_0], dim=-1)
+        input_1 = torch.cat([independent, reports_1], dim=-1)
+
+        # Evaluate all deviations
+        outcomes_0 = self.model(
+            input_0.reshape(n * K * L, 2 * n)
+        ).reshape(n, K, L, n)
+
+        outcomes_1 = self.model(
+            input_1.reshape(n * K * L, 2 * n)
+        ).reshape(n, K, L, n)
+
+        # Extract each player's own utility: (n, K, L)
+        indices = players.view(n, 1, 1, 1).expand(n, K, L, 1)
+
+        u_0 = outcomes_0.gather(3, indices).squeeze(-1)
+        u_1 = outcomes_1.gather(3, indices).squeeze(-1)
+
+        # Truthful utility: (n, K, L)
+        u_truth = outcomes_truth.permute(2, 0, 1)
+
+        # Best binary deviation
+        u_mis = torch.maximum(u_0, u_1)
+
+        # Average over K and L
+        return (u_mis - u_truth).mean(dim=(1, 2))
