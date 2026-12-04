@@ -1,6 +1,6 @@
 import abc
 from abc import abstractmethod, ABC
-from Game.trainer import ReportStrategy
+from Game.Trainers.EmpiricalLagrangianTrainer import ReportStrategy
 
 import torch
 from torch.utils.data import Dataset
@@ -167,7 +167,7 @@ class BICGame(Game):
                  for_player_report_generation: AbstractReportGeneration,
                  report_strategy: ReportStrategy = ReportStrategy.SELF_REPORT,
                  for_next_player_report_generation: AbstractReportGeneration = CorrectReportGeneration(),
-                 subbatch_size: int = 10
+                 subbatch_size: int = 512
                  ):
         super().__init__(dataset_size, players_num, real_values_dist, independent_report_generation,
                          for_player_report_generation, report_strategy, for_next_player_report_generation)
@@ -335,7 +335,7 @@ class EPICGame(Game):
                  for_player_report_generation: AbstractReportGeneration,
                  report_strategy: ReportStrategy = ReportStrategy.SELF_REPORT,
                  for_next_player_report_generation: AbstractReportGeneration = CorrectReportGeneration(),
-                 subbatch_size: int = 10
+                 subbatch_size: int = 128
                  ):
         super().__init__(dataset_size, players_num, real_values_dist, independent_report_generation,
                          for_player_report_generation, report_strategy, for_next_player_report_generation)

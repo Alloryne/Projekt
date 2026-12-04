@@ -1,0 +1,35 @@
+{
+    "players_num": 3,
+    "strategy": "OTHER_REPORT",
+
+    "real_val_min": 0.0,
+    "real_val_max": 1.0,
+
+    "true_value_distribution": "uniform",
+
+    "player_report_class": "invert_value",
+    "player_accuracy": 0.9,
+
+
+    "independent_report_class": "invert_value",
+    "independent_accuracy": 0.75,
+
+    "next_player_report_class": "invert_value",
+    "next_player_accuracy": 0.8,
+
+    "model": "DeepSetsModel",
+    "hidden_dim": 64,
+    "num_hidden_layers": 2,
+
+
+    "epoch_num": 10000,
+    "learning_rate": 1e-4,
+    "device": "cuda",
+
+    "trainer": "BICExact",
+
+    "eval_dataset_size": 20000,
+    "eval_batch_size": 16,
+
+    "stop_on_zero_regret": false
+}

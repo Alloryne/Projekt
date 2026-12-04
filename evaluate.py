@@ -1,10 +1,9 @@
-from Game.argmax_mechanism import ArgmaxMechanism
-from Game.evaluation import get_model, plot_allocation_heatmaps, plot_allocation_wrapper, get_report_strategy
+from Game.Models.ArgmaxMechanism import ArgmaxMechanism
+from Game.Evaluation.evaluation import get_model, get_report_strategy, \
+    enumerate_model
 import argparse
-import torch
-from torch import nn
 
-from Game.trainer import ReportStrategy
+from Game.Trainers.EmpiricalLagrangianTrainer import ReportStrategy
 
 
 def parse_args():
@@ -59,14 +58,16 @@ def main(args):
         print(f"Using ArgmaxMechanism.")
 
     # Generate and save heatmaps
-    plot_allocation_wrapper(
-        model=model,
-        resolution=args.resolution,
-        save_path=args.output,
-        report_strategy=report_strategy
-    )
+    # plot_allocation_wrapper(
+    #     model=model,
+    #     resolution=args.resolution,
+    #     save_path=args.output,
+    #     report_strategy=report_strategy
+    # )
 
     print(f"Heatmaps saved to: {args.output}")
+
+    results = enumerate_model(n=3, model=model)
 
 
 if __name__ == "__main__":

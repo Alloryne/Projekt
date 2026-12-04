@@ -1,2 +1,8 @@
-from .model import Model
-from .trainer import DSICEmpiricalLagrangianTrainer, BICEmpiricalLagrangianTrainer, EPICEmpiricalLagrangianTrainer
+from . import Models
+from . import Trainers
+from .DeepSetsTrainer import DeepSetsTrainer
+__all__ = [
+    "Models",
+    "Trainers",
+    "DeepSetsTrainer",
+]

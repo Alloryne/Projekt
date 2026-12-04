@@ -2,10 +2,10 @@ import torch
 import torch.nn as nn
 
 
-class Model(nn.Module):
+class BaseModel(nn.Module):
     """
     A general model that represents a parametrised mechanism for allocating the reward to player.
-    It takes input as a vector that has first values reported for the players and then values from independent report.
+    It takes input as a vector that has first values reported from the players and then values from independent report.
     Returns probabilites of choosing a given player.
     """
     def __init__(self, players_num, hidden_layers=1, hidden_dim=None):

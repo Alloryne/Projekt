@@ -1,0 +1,9 @@
+name: Projekt
+channels:
+  - conda-forge
+  - defaults
+  - pytorch
+dependencies:
+  - python=3.13
+  - pytorch
+prefix: /home/talloran/anaconda3/envs/Projekt

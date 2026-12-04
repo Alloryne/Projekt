@@ -1,0 +1,5 @@
+for i in $(seq 0 9); do
+    accuracy=$(python -c "print(0.5 + $i * (0.3 / 9))")
+    echo "Running with independent_accuracy=$accuracy"
+    python main.py --config training_configs/ExactBic.json --independent_accuracy "$accuracy"
+done
