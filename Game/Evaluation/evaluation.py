@@ -6,13 +6,13 @@ from torch import nn
 import matplotlib.pyplot as plt
 import pandas as pd
 
-from Game.Evaluation.utility_functions import epic_3_own_report_utility, bic_other_report_utility
+from Game.Evaluation.utility_functions import epic_3_own_report_utility, bic_other_report_utility, dsic_utility
 from Game.Models import DeepSetsModel, BaseModel
 from Game.Trainers import EPICExactTrainer, BICExactTrainer, DSICExactTrainer
 from Game.Trainers.EmpiricalLagrangianTrainer import ReportStrategy
 
 
-def get_model(path: str, model_cls) -> nn.Module:
+def get_model(path: str, model_cls, report_strategy) -> nn.Module:
     filename = path.split("/")[-1]
     match = re.search(r"_p(\d+)_hl(\d+)_hd(\d+)", filename)
     if not match:
@@ -23,7 +23,8 @@ def get_model(path: str, model_cls) -> nn.Module:
     if model_cls is DeepSetsModel:
         model = model_cls(
             players_num=players_num,
-            hidden_dim=hidden_dim
+            hidden_dim=hidden_dim,
+            report_strategy=report_strategy
         )
     elif model_cls is BaseModel:
         model = model_cls(
@@ -114,10 +115,11 @@ def get_model_utilities(model_folder: str, device: torch.device):
 
         # Load model
         path = os.path.join(model_folder, filename)
-        model = get_model(path, model_cls)
+        model = get_model(path, model_cls, report_strategy)
         model = model.to(device)
 
         # Create trainer
+        print(trainer_cls)
         trainer = trainer_cls(
             model=model,
             device=device,
@@ -127,8 +129,8 @@ def get_model_utilities(model_folder: str, device: torch.device):
 
         # Set reporting accuracies
         trainer.independent_report_accuracy = r
-        trainer.for_player_report_accuracy = q
-        trainer.next_player_report_accuracy = p
+        trainer.for_player_report_accuracy = p
+        trainer.next_player_report_accuracy = q
 
         # Evaluate utility
         utility = model_utility(model, trainer)
@@ -169,7 +171,8 @@ def utility_graph(
         _r1, _y1, _label1,
         _r2, _y2, _label2,
         description,
-        save_path=None
+        save_path=None,
+        end_r: float = 1.
 ):
     plt.figure(figsize=(8, 5))
 
@@ -181,7 +184,7 @@ def utility_graph(
     plt.title(description)
     plt.grid(True)
     plt.legend()
-    plt.xlim(0.5, 1)
+    plt.xlim(0.5, end_r)
 
     if save_path is not None:
         os.makedirs(os.path.dirname(save_path) or ".", exist_ok=True)
@@ -198,13 +201,45 @@ def utility_graph_2(
         _r3, _y3, _label3,
         description,
         save_path=None,
-        end_r = 1.
+        end_r: float = 1.
 ):
     plt.figure(figsize=(8, 5))
 
     plt.plot(_r2, _y2, label=_label2, linewidth=2, marker='.', markersize=1)
     plt.plot(_r1, _y1, label=_label1, linewidth=2, marker='o', linestyle='None')
     plt.plot(_r3, _y3, label=_label3, linewidth=2, marker='o', linestyle='None')
+
+    plt.xlabel('Independent report accuracy')
+    plt.ylabel('Utility')
+    plt.title(description)
+    plt.grid(True)
+    plt.legend()
+    plt.xlim(0.5, end_r)
+
+    if save_path is not None:
+        os.makedirs(os.path.dirname(save_path) or ".", exist_ok=True)
+        plt.savefig(save_path, dpi=300, bbox_inches='tight')
+        print(f"Plot saved to: {save_path}")
+
+    plt.show()
+    plt.close()
+
+
+def utility_graph_3(
+        _r1, _y1, _label1,
+        _r2, _y2, _label2,
+        _r3, _y3, _label3,
+        _r4, _y4, _label4,
+        description,
+        save_path=None,
+        end_r=1.
+):
+    plt.figure(figsize=(8, 5))
+
+    plt.plot(_r1, _y1, label=_label1, linewidth=5, marker='s', linestyle='None')
+    plt.plot(_r2, _y2, label=_label2, linewidth=2, marker='d', linestyle='None')
+    plt.plot(_r3, _y3, label=_label3, linewidth=2, marker='.', markersize=1)
+    plt.plot(_r4, _y4, label=_label4, linewidth=2, marker='.', markersize=1)
 
     plt.xlabel('Independent report accuracy')
     plt.ylabel('Utility')
@@ -232,35 +267,31 @@ def get_theoretical_utilites(utility_function, players_num, p, q, resolution, en
 
 
 if __name__ == "__main__":
-    models_path_bic = 'checkpoints/Graph_PeerReport_3_BIC'
+    models_path_bic = 'checkpoints/Graph_SelfReport_3_EPIC_2'
     models_path_epic = 'checkpoints/Graph_PeerReport_3_EPIC'
     device = torch.device('cuda:0')
 
     get_model_utilities(models_path_bic, device)
     get_model_utilities(models_path_epic, device)
 
-
-    utilites_path = 'checkpoints/Graph_PeerReport_3_BIC/model_utilities.csv'
+    utilites_path = 'checkpoints/Graph_SelfReport_3_EPIC_2/model_utilities.csv'
     r1, y1 = read_model_utilities(utilites_path)
-    label1 = 'Trained BIC models'
+    label1 = 'Utility of trained EPIC models'
+    print(r1, y1)
 
-    utilites_path = 'checkpoints/Graph_PeerReport_3_EPIC/model_utilities.csv'
-    r3, y3 = read_model_utilities(utilites_path)
-    label3 = 'Trained EPIC models'
+    # utilites_path = 'checkpoints/Graph_PeerReport_3_EPIC/model_utilities.csv'
+    # r2, y2 = read_model_utilities(utilites_path)
+    # label2 = 'Trained EPIC models'
 
-    r2, y2 = get_theoretical_utilites(bic_other_report_utility, 3, 0.9, 0.8, 1000, 0.8)
-    label2 = 'Upper bound on utility achievable by BIC mechanisms'
+    r2, y2 = get_theoretical_utilites(epic_3_own_report_utility, 3, 1., 0.8, 1000, 1)
+    label2 = 'Utility achieved by the example mechanism from [2]'
 
+    # r4, y4 = get_theoretical_utilites(dsic_utility, 3, 0.9, 0.8, 1000, 0.8)
+    # label4 = 'Utility achieved by the DSIC mechanism'
 
-
-    utility_graph_2(
+    utility_graph(
         r1, y1, label1,
         r2, y2, label2,
-        r3, y3, label3,
-        'Comparison of utilities achieved by trained models and the theoretical upper bound on BIC mechanism utility',
-        'images/BIC_EPIC_Peer_comparison.png',
-        end_r = 0.8
+        'Comparison of utilities achieved by trained models and the mechanism from [2]',
+        'images/EPIC_comparison.png',
     )
-
-
-

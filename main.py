@@ -4,6 +4,7 @@ from datetime import datetime
 from pathlib import Path
 
 import torch
+from tqdm import tqdm
 
 from Game import DeepSetsTrainer
 from Game.Models import BaseModel, DeepSetsModel, ArgmaxMechanism, OptimalBICMechanism, GoodThreeEpicMechanism
@@ -415,7 +416,7 @@ def main(args):
             f"cls-{args.model}_"
             f"trainer-{args.trainer}.pt"
         )
-        model_path = Path("checkpoints/Graph_PeerReport_3_BIC") / filename
+        model_path = Path("checkpoints/Graph_SelfReport_3_EPIC_3") / filename
     else:
         model_path = Path(args.model_path)
 

@@ -1,3 +1,4 @@
+from itertools import combinations
 from typing import Callable, Optional
 from abc import abstractmethod
 
@@ -122,7 +123,7 @@ class ExactBinaryTrainer(Trainer):
 
         iterations = range(10)
 
-        pbar = tqdm(iterations, desc=f"Epoch {epoch_num}")
+        pbar = tqdm(iterations, desc=f"Epoch {epoch_num}", disable=True)
 
         for _ in pbar:
             self._set_results()
@@ -210,7 +211,7 @@ class ExactBinaryTrainer(Trainer):
             regrets = self._get_regrets()
             print(objective, regrets)
             self._print_results()
-
+            self._print_pair_results()
 
 
     def _print_results(self):
@@ -231,7 +232,68 @@ class ExactBinaryTrainer(Trainer):
             vector = x[i].cpu().int().tolist()
             result = results[i].detach().cpu().tolist()
 
-            print(f"x = {vector}  ->  y = [{', '.join(f'{x:.10f}' for x in result)}]")
+            print(f"x = {vector}  ->  y = [{', '.join(f'{x:.4f}' for x in result)}]")
 
         print("===================================\n")
+
+
+    def _print_pair_results(self):
+
+        input_size = 2 * self.players_num
+        total = 1 << input_size
+
+        indices = torch.arange(total, device=self.device, dtype=torch.long)
+        bit_positions = torch.arange(input_size, device=self.device)
+
+        x = ((indices[:, None] >> bit_positions) & 1).float()
+
+        with torch.no_grad():
+            results = self.model(x)
+
+        print("\n========== PAIR RESULTS ==========")
+
+        positions = [(0, 0), (0, 1), (1, 0), (1, 1)]
+
+        for x_1 in range(2):
+            for y_1 in range(2):
+
+                printed_z = set()
+
+                for (i_1, j_1) in positions:
+                    for (i_2, j_2) in positions:
+                        for (i_3, j_3) in positions:
+
+                            if self.report_strategy == ReportStrategy.OTHER_REPORT:
+                                vector = [i_1, i_2, x_1, y_1, j_1, j_2]
+                            else:
+                                vector = [x_1, i_1, i_2, i_3,
+                                          y_1, j_1, j_2, j_3]
+
+                            index = sum(
+                                bit << k for k, bit in enumerate(vector)
+                            )
+
+                            z = [0, 0, 0, 0]
+                            z[2 * i_1 + j_1] += 1
+                            z[2 * i_2 + j_2] += 1
+                            z[2 * i_3 + j_3] += 1
+
+                            z_key = tuple(z)
+
+                            if z_key in printed_z:
+                                continue
+
+                            printed_z.add(z_key)
+
+                            result = results[index][0].detach().cpu()
+
+                            print(
+                                f"({x_1}, {y_1}) & "
+                                f"{z} & "
+                                f"{result:.4f} \\\\"
+                            )
+
+        print("===================================\n")
+
+
 
